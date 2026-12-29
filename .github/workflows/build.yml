@@ -1,0 +1,81 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      # jpackage in JDK 17 needs WiX 3.x (candle.exe and light.exe)
+      - name: Configure WiX Toolset 3
+        shell: pwsh
+        run: |
+          $bin = "${env:ProgramFiles(x86)}\WiX Toolset v3.14\bin"
+          if (-not (Test-Path "$bin\candle.exe")) {
+            choco install wixtoolset -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "WiX installation failed" }
+          }
+          if (-not (Test-Path "$bin\candle.exe")) { throw "candle.exe not found in $bin" }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Run JUnit tests
+        run: mvn -B -ntp clean test
+
+      - name: Build JAR
+        run: mvn -B -ntp package -DskipTests
+
+      - name: Smoke test JAR
+        shell: pwsh
+        run: |
+          $out = "Ali Khan", "85", "exit" | java -jar target/student-result-system-1.0.0.jar
+          $out
+          if (-not ($out -match "Result: PASS")) { throw "Smoke test failed" }
+
+      - name: Create Windows installer with jpackage
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force target/app | Out-Null
+          Copy-Item target/student-result-system-1.0.0.jar target/app/
+          jpackage --type exe `
+            --name StudentResultSystem `
+            --app-version 1.0.0 `
+            --vendor "SCD Lab" `
+            --input target/app `
+            --main-jar student-result-system-1.0.0.jar `
+            --main-class com.scd.result.Main `
+            --dest target/installer `
+            --win-console `
+            --win-menu `
+            --win-shortcut `
+            --win-per-user-install
+          if ($LASTEXITCODE -ne 0) { throw "jpackage failed" }
+
+      - name: Rename installer to release.exe
+        shell: pwsh
+        run: |
+          Copy-Item target/installer/StudentResultSystem-1.0.0.exe release.exe -ErrorAction Stop
+          Get-Item release.exe
+
+      - name: Upload release.exe
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-exe
+          path: release.exe
+          if-no-files-found: error
